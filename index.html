@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Surveillance Dodge Map</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; }
+    #hud {
+      position: absolute; top: 12px; left: 12px; z-index: 2;
+      background: rgba(17, 24, 39, 0.92); color: #f9fafb;
+      padding: 12px 14px; border-radius: 8px; font-family: system-ui, sans-serif;
+      max-width: 340px; font-size: 13px; line-height: 1.45;
+    }
+    button {
+      margin-top: 8px; padding: 6px 10px; border: 0; border-radius: 5px;
+      cursor: pointer; font-weight: 600;
+    }
+    .note { color: #cbd5e1; font-size: 11px; margin-top: 8px; }
+    .maplibregl-popup-content {
+      background: rgba(17, 24, 39, 0.95);
+      color: #f9fafb;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: system-ui, sans-serif;
+      font-size: 12px;
+      line-height: 1.45;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .maplibregl-popup-tip {
+      border-top-color: rgba(17, 24, 39, 0.95) !important;
+      border-bottom-color: rgba(17, 24, 39, 0.95) !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div><strong>Click 1:</strong> Start &nbsp;|&nbsp; <strong>Click 2:</strong> End</div>
+    <div id="stats">Waiting for two map clicks…</div>
+    <button id="resetBtn" type="button">Reset Points</button>
+    <div class="note">
+      Source: OpenStreetMap (Overpass API). Unmapped cameras are missing; 0 mapped cameras on a route means zero mapped coverage there.
+    </div>
+  </div>
+  <div id="map"></div>
+  <script>
+    const map = new maplibregl.Map({
+      container: "map",
+      style: {
+        version: 8,
+        sources: {
+          osm: {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors"
+          }
+        },
+        layers: [
+          { id: "osm-layer", type: "raster", source: "osm" }
+        ]
+      },
+      center: [77.2515, 28.550],
+      zoom: 15
+    });
+
+    let points = [];
+
+    map.on("load", async () => {
+      const [bldgs, cones, cams] = await Promise.all([
+        fetch("/api/buildings").then(r => r.json()),
+        fetch("/api/cones").then(r => r.json()),
+        fetch("/api/cameras").then(r => r.json())
+      ]);
+
+      map.addSource("buildings", { type: "geojson", data: bldgs });
+      map.addLayer({
+        id: "buildings-fill", type: "fill", source: "buildings",
+        paint: { "fill-color": "#334155", "fill-opacity": 0.45 }
+      });
+
+      map.addSource("cones", { type: "geojson", data: cones });
+      map.addLayer({
+        id: "cones-fill", type: "fill", source: "cones",
+        paint: { "fill-color": "#f59e0b", "fill-opacity": 0.25 }
+      });
+
+      map.addSource("cameras", { type: "geojson", data: cams });
+      map.addLayer({
+        id: "cameras-pts", type: "circle", source: "cameras",
+        paint: { "circle-radius": 4, "circle-color": "#ef4444" }
+      });
+
+      map.addSource("endpoints", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] }
+      });
+      map.addLayer({
+        id: "endpoints-pts", type: "circle", source: "endpoints",
+        paint: {
+          "circle-radius": 6,
+          "circle-color": "#22c55e",
+          "circle-stroke-width": 2,
+          "circle-stroke-color": "#ffffff"
+        }
+      });
+
+      for (const [id, color] of [["route-normal", "#ef4444"], ["route-private", "#2563eb"]]) {
+        map.addSource(id, {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] }
+        });
+        map.addLayer({
+          id: id + "-line", type: "line", source: id,
+          paint: { "line-color": color, "line-width": 5 }
+        });
+      }
+    });
+
+    const cameraPopup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 10
+    });
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    map.on("mouseenter", "cameras-pts", (e) => {
+      map.getCanvas().style.cursor = "pointer";
+      const feature = e.features?.[0];
+      if (!feature) return;
+
+      const props = feature.properties || {};
+      const hasDir = props.direction && props.direction !== "null" && props.direction !== "undefined";
+      const dir = hasDir ? `${escapeHtml(props.direction)}°` : "unmapped (full circle)";
+      const camType = escapeHtml(props.surveillance_type || "unknown");
+      const camId = escapeHtml(props.id ?? "n/a");
+
+      cameraPopup
+        .setLngLat(feature.geometry.coordinates.slice())
+        .setHTML(
+          `<div><strong>Camera #${camId}</strong></div>` +
+          `<div>Direction: <strong>${dir}</strong></div>` +
+          `<div>Type: <strong>${camType}</strong></div>`
+        )
+        .addTo(map);
+    });
+
+    map.on("mousemove", "cameras-pts", (e) => {
+      const feature = e.features?.[0];
+      if (feature) {
+        cameraPopup.setLngLat(feature.geometry.coordinates.slice());
+      }
+    });
+
+    map.on("mouseleave", "cameras-pts", () => {
+      map.getCanvas().style.cursor = "";
+      cameraPopup.remove();
+    });
+
+    function syncEndpoints() {
+      const features = points.map(([lat, lon], idx) => ({
+        type: "Feature",
+        properties: { role: idx === 0 ? "start" : "end" },
+        geometry: { type: "Point", coordinates: [lon, lat] }
+      }));
+      map.getSource("endpoints")?.setData({ type: "FeatureCollection", features });
+    }
+
+    map.on("click", async (e) => {
+      if (points.length === 2) {
+        points = [];
+        map.getSource("route-normal")?.setData({ type: "FeatureCollection", features: [] });
+        map.getSource("route-private")?.setData({ type: "FeatureCollection", features: [] });
+      }
+
+      points.push([e.lngLat.lat, e.lngLat.lng]);
+      syncEndpoints();
+
+      if (points.length === 1) {
+        document.getElementById("stats").textContent = "Start set. Click destination…";
+        return;
+      }
+
+      const [s, d] = points;
+      document.getElementById("stats").textContent = "Calculating routes…";
+
+      try {
+        const res = await fetch(
+          `/api/route?start_lat=${s[0]}&start_lon=${s[1]}&end_lat=${d[0]}&end_lon=${d[1]}`
+        );
+        const data = await res.json();
+        if (!res.ok || !data?.routes?.shortest || !data?.routes?.private) {
+          throw new Error(data?.detail || `HTTP ${res.status}`);
+        }
+
+        const norm = data.routes.shortest;
+        const priv = data.routes.private;
+
+        map.getSource("route-normal").setData({
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: norm.coords }
+        });
+        map.getSource("route-private").setData({
+          type: "Feature",
+          geometry: { type: "LineString", coordinates: priv.coords }
+        });
+
+        document.getElementById("stats").innerHTML =
+          `<div><span style="color:#ef4444">■</span> Normal: <strong>${norm.length_m} m</strong>, <strong>${norm.camera_hits}</strong> cameras</div>` +
+          `<div><span style="color:#60a5fa">■</span> Private: <strong>${priv.length_m} m</strong>, <strong>${priv.camera_hits}</strong> cameras</div>`;
+      } catch (err) {
+        points = [];
+        syncEndpoints();
+        document.getElementById("stats").textContent = `Route error: ${err.message}`;
+      }
+    });
+
+    document.getElementById("resetBtn").onclick = () => {
+      points = [];
+      syncEndpoints();
+      map.getSource("route-normal")?.setData({ type: "FeatureCollection", features: [] });
+      map.getSource("route-private")?.setData({ type: "FeatureCollection", features: [] });
+      document.getElementById("stats").textContent = "Waiting for two map clicks…";
+    };
+  </script>
+</body>
+</html>
