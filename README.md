@@ -31,3 +31,14 @@ A lightweight, interactive geospatial routing utility built in **Python** using 
 1. **Install dependencies:**
    ```bash
    pip install fastapi uvicorn osmnx networkx shapely pyproj requests scikit-learn pytest
+2. **Running fetch**
+    ```bash
+     python fetch.py
+3. **Generate Cones**
+    ```bash
+    python cones.py
+4. **Start the Server**
+   ```bash
+   uvicorn app:app --reload
+   
+
